@@ -1,60 +1,67 @@
 import os
 import csv
+import html
 from datetime import datetime, timezone, timedelta
 import requests
 
 # =====================================================================
-# 1. PARÁMETROS DE BÚSQUEDA (Ajustables según tu flexibilidad)
+# 1. PARÁMETROS DE BÚSQUEDA (Vuelos Directos + Semana Completa + I/V)
 # =====================================================================
 ORIGEN = "BOG"
-# Consultamos Ezeiza y Aeroparque simultáneamente separados por coma
-DESTINO = "EZE,AEP"
+DESTINO = "EZE,AEP"  # Ezeiza y Aeroparque en simultáneo
 
-# Agrega aquí las fechas de ida que quieras evaluar (YYYY-MM-DD)
-# Ejemplo: 19 de abril +/- 1 día para detectar días más baratos (martes 20 suele bajar)
-FECHAS_IDA = [
-    "2027-04-18",
-    "2027-04-19",
-    "2027-04-20",
-]
+# Lunes 19 de abril de 2027 + 7 días = Semana completa (Lun 19 al Dom 25)
+# Tip: Si prefieres evaluar 3 días antes y 3 después del 19, pon "2027-04-16"
+FECHA_INICIO_IDA = "2027-04-19"
+CANTIDAD_DIAS_IDA = 7
 
-# Si es SOLO IDA, deja DIAS_ESTADIA = None.
-# Si quieres IDA Y VUELTA, pon una lista de duraciones en días, ej: [7, 10]
-DIAS_ESTADIA = None  # Ejemplo ida y vuelta: [8, 10]
+# Duración estimada del viaje en días para cotizar Ida y Vuelta sin fecha fija.
+# Presupuesto API gratis (250/mes): 7 días ida * 1 estadía * 30 días = 210 llamadas/mes.
+DIAS_ESTADIA = [10]
+
+# True = Solo vuelos directos (sin escalas)
+SOLO_DIRECTOS = True
 
 MONEDA = "COP"
-PAIS_POS = "co"      # Punto de venta Colombia (precios comprables desde CO)
+PAIS_POS = "co"
 IDIOMA = "es"
 
-# Umbral objetivo en COP (alerta prioritaria si baja de este monto)
-PRECIO_OBJETIVO_COP = 980000
+# Umbral objetivo para Ida y Vuelta DIRECTO en COP
+PRECIO_OBJETIVO_COP = 2300000
 
 CSV_FILE = "historial_precios.csv"
 
-# Credenciales inyectadas por variables de entorno (GitHub Secrets)
 SERPAPI_KEY = os.environ.get("SERPAPI_KEY")
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
 TZ_BOGOTA = timezone(timedelta(hours=-5))
+DIAS_SEMANA = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+
+
+def nombre_dia(fecha_str):
+    dt = datetime.strptime(fecha_str, "%Y-%m-%d")
+    return f"{DIAS_SEMANA[dt.weekday()]} {dt.strftime('%d/%m')}"
 
 
 def generar_combinaciones():
-    """Genera las tuplas (fecha_ida, fecha_vuelta o None) a consultar."""
+    """Genera los pares (ida, vuelta) para toda la semana configurada."""
+    base = datetime.strptime(FECHA_INICIO_IDA, "%Y-%m-%d")
     combinaciones = []
-    for ida in FECHAS_IDA:
+    for offset in range(CANTIDAD_DIAS_IDA):
+        dt_ida = base + timedelta(days=offset)
+        ida_str = dt_ida.strftime("%Y-%m-%d")
         if not DIAS_ESTADIA:
-            combinaciones.append((ida, None))
+            combinaciones.append((ida_str, None))
         else:
-            dt_ida = datetime.strptime(ida, "%Y-%m-%d")
-            for dias in DIAS_ESTADIA:
-                vuelta = (dt_ida + timedelta(days=dias)).strftime("%Y-%m-%d")
-                combinaciones.append((ida, vuelta))
+            for estadia in DIAS_ESTADIA:
+                vuelta_str = (dt_ida + timedelta(days=estadia)).strftime("%Y-%m-%d")
+                combinaciones.append((ida_str, vuelta_str))
     return combinaciones
 
 
 def consultar_vuelos(fecha_ida, fecha_vuelta=None):
-    """Consulta SerpApi Google Flights y extrae la tarifa más económica."""
+    """Consulta Google Flights vía SerpApi filtrando estrictamente vuelos directos."""
     params = {
         "engine": "google_flights",
         "departure_id": ORIGEN,
@@ -64,6 +71,7 @@ def consultar_vuelos(fecha_ida, fecha_vuelta=None):
         "gl": PAIS_POS,
         "hl": IDIOMA,
         "type": "1" if fecha_vuelta else "2",  # 1 = Ida y vuelta, 2 = Solo ida
+        "stops": "1" if SOLO_DIRECTOS else "0",  # En SerpApi: "1" = Solo vuelos directos
         "api_key": SERPAPI_KEY,
     }
     if fecha_vuelta:
@@ -77,8 +85,12 @@ def consultar_vuelos(fecha_ida, fecha_vuelta=None):
     if not candidatos:
         return None
 
-    # Ordenar estrictamente por precio ascendente
-    candidatos_validos = [v for v in candidatos if isinstance(v.get("price"), (int, float))]
+    # Doble validación: precio numérico y 0 escalas reales en el tramo
+    candidatos_validos = [
+        v for v in candidatos
+        if isinstance(v.get("price"), (int, float))
+        and (not SOLO_DIRECTOS or (len(v.get("flights", [])) == 1 and not v.get("layovers")))
+    ]
     if not candidatos_validos:
         return None
 
@@ -91,7 +103,7 @@ def consultar_vuelos(fecha_ida, fecha_vuelta=None):
     duracion_horas = round(mejor.get("total_duration", 0) / 60, 1)
 
     insights = data.get("price_insights", {})
-    nivel_precio = insights.get("price_level", "sin_referencia")  # low, typical, high
+    nivel_precio = insights.get("price_level", "sin_referencia")
 
     enlace_google = data.get("search_metadata", {}).get(
         "google_flights_url", "https://www.google.com/travel/flights?gl=CO&hl=es"
@@ -109,7 +121,6 @@ def consultar_vuelos(fecha_ida, fecha_vuelta=None):
 
 
 def cargar_historico():
-    """Lee el CSV histórico para comparar contra el último precio y el mínimo global."""
     if not os.path.exists(CSV_FILE):
         return []
     with open(CSV_FILE, mode="r", encoding="utf-8") as f:
@@ -117,7 +128,6 @@ def cargar_historico():
 
 
 def guardar_registros(nuevos_registros):
-    """Agrega las lecturas del día al CSV de trazabilidad."""
     existe = os.path.exists(CSV_FILE)
     campos = [
         "timestamp_bogota",
@@ -139,12 +149,11 @@ def guardar_registros(nuevos_registros):
 
 
 def enviar_telegram(mensaje):
-    """Envía el reporte o alerta directamente al chat de Telegram."""
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {
         "chat_id": TELEGRAM_CHAT_ID,
         "text": mensaje,
-        "parse_mode": "Markdown",
+        "parse_mode": "HTML",
         "disable_web_page_preview": True,
     }
     r = requests.post(url, json=payload, timeout=20)
@@ -160,7 +169,7 @@ def main():
     combinaciones = generar_combinaciones()
 
     nuevos_registros = []
-    lineas_reporte = [f"✈️ *Monitor BOG → BUE* ({ahora_str} COL)\n"]
+    resultados_dia = []
     hubo_alerta_fuerte = False
 
     for ida, vuelta in combinaciones:
@@ -169,7 +178,6 @@ def main():
         if not resultado:
             continue
 
-        # Filtrar historial previo para esta misma combinación de fechas
         previos = [
             int(r["precio_cop"])
             for r in historico
@@ -181,32 +189,28 @@ def main():
         minimo_historico = min(previos) if previos else None
         variacion = (precio_actual - ultimo_precio) if ultimo_precio is not None else 0
 
-        # Clasificación del evento
-        etiqueta = "➖ Sin cambio"
+        etiqueta = "➖ Igual"
         if ultimo_precio is None:
-            etiqueta = "🆕 Primera lectura (Línea base)"
+            etiqueta = "🆕 Base"
         elif precio_actual < minimo_historico:
-            etiqueta = f"🔥 *NUEVO MÍNIMO HISTÓRICO* ({variacion:+,} COP)"
+            etiqueta = f"🔥 <b>MÍNIMO ({variacion:+,})</b>"
             hubo_alerta_fuerte = True
         elif variacion < 0:
-            etiqueta = f"📉 Bajó {variacion:,} COP"
+            etiqueta = f"📉 {variacion:,}"
             hubo_alerta_fuerte = True
         elif variacion > 0:
-            etiqueta = f"📈 Subió +{variacion:,} COP"
+            etiqueta = f"📈 +{variacion:,}"
 
         if precio_actual <= PRECIO_OBJETIVO_COP:
-            etiqueta += " | 🎯 *BAJO UMBRAL OBJETIVO*"
+            etiqueta += " 🎯"
             hubo_alerta_fuerte = True
 
-        rango_txt = f"{ida}" if not vuelta else f"{ida} ➔ {vuelta}"
-        escala_txt = "Directo" if resultado["escalas"] == 0 else f"{resultado['escalas']} escala(s)"
-
-        lineas_reporte.append(
-            f"📅 *{rango_txt}* (llega a `{resultado['destino_final']}`)\n"
-            f"💰 *${precio_actual:,} COP* — {resultado['aerolineas']} ({escala_txt}, {resultado['duracion_h']}h)\n"
-            f"📊 Estado: {etiqueta} | Google: `{resultado['nivel_google']}`\n"
-            f"🔗 [Ver en Google Flights]({resultado['url']})\n"
-        )
+        resultados_dia.append({
+            "ida": ida,
+            "vuelta": vuelta,
+            "etiqueta": etiqueta,
+            **resultado,
+        })
 
         nuevos_registros.append({
             "timestamp_bogota": ahora_str,
@@ -221,10 +225,35 @@ def main():
             "variacion_cop": variacion,
         })
 
-    if nuevos_registros:
-        guardar_registros(nuevos_registros)
-        encabezado = "🚨 *¡ALERTA DE BAJADA DE PRECIO!* 🚨\n" if hubo_alerta_fuerte else ""
-        enviar_telegram(encabezado + "\n".join(lineas_reporte))
+    if not nuevos_registros:
+        enviar_telegram(f"⚠️ <b>Monitor BOG ⇄ BUE ({ahora_str})</b>\nNo se encontraron vuelos directos disponibles para las fechas consultadas.")
+        return
+
+    guardar_registros(nuevos_registros)
+
+    # Identificar la mejor oportunidad de toda la semana
+    mejor_semana = min(resultados_dia, key=lambda x: x["precio"])
+    encabezado = "🚨 <b>¡BAJADA DE PRECIO DETECTADA!</b> 🚨\n" if hubo_alerta_fuerte else ""
+
+    lineas = [
+        f"{encabezado}✈️ <b>BOG ⇄ BUE (Directos I/V)</b> — {ahora_str}\n",
+        f"🏆 <b>Mejor día de la semana:</b>",
+        f"<b>{nombre_dia(mejor_semana['ida'])} ➔ {nombre_dia(mejor_semana['vuelta'])}</b> (a <code>{mejor_semana['destino_final']}</code>)",
+        f"💰 <b>${mejor_semana['precio']:,} COP</b> — {html.escape(mejor_semana['aerolineas'])} ({mejor_semana['duracion_h']}h)",
+        f"📊 Google: <code>{mejor_semana['nivel_google']}</code> | <a href=\"{html.escape(mejor_semana['url'])}\">Abrir mejor vuelo</a>\n",
+        "📅 <b>Comparativa semanal (Ida ➔ Vuelta):</b>",
+    ]
+
+    for item in resultados_dia:
+        rango_corto = f"{nombre_dia(item['ida'])} ➔ {nombre_dia(item['vuelta'])}" if item["vuelta"] else nombre_dia(item["ida"])
+        aero = html.escape(item["aerolineas"])
+        url_segura = html.escape(item["url"])
+        lineas.append(
+            f"• <b>{rango_corto}</b>: <b>${item['precio']:,}</b> ({aero} a <code>{item['destino_final']}</code>) "
+            f"[{item['etiqueta']}] <a href=\"{url_segura}\">Ver</a>"
+        )
+
+    enviar_telegram("\n".join(lineas))
 
 
 if __name__ == "__main__":

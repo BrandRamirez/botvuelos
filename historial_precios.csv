@@ -1,0 +1,4 @@
+timestamp_bogota,fecha_ida,fecha_vuelta,precio_cop,aerolineas,destino_final,escalas,duracion_h,nivel_google,variacion_cop
+2026-12-04 00:06,2027-04-18,SOLO_IDA,1053550,JetSMART,EZE,1,10.8,typical,0
+2026-12-04 00:06,2027-04-19,SOLO_IDA,1053550,JetSMART,EZE,1,13.7,typical,0
+2026-12-04 00:06,2027-04-20,SOLO_IDA,1198010,JetSMART,AEP,2,15.1,typical,0

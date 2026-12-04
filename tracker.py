@@ -17,7 +17,7 @@ CANTIDAD_DIAS_IDA = 7
 
 # Duración estimada del viaje en días para cotizar Ida y Vuelta sin fecha fija.
 # Presupuesto API gratis (250/mes): 7 días ida * 1 estadía * 30 días = 210 llamadas/mes.
-DIAS_ESTADIA = [10]
+DIAS_ESTADIA = [5]
 
 # True = Solo vuelos directos (sin escalas)
 SOLO_DIRECTOS = True

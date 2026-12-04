@@ -2,9 +2,11 @@ name: Rastreador Diario Vuelos BOG-BUE
 
 on:
   schedule:
-    # 12:00 UTC equivale a las 07:00 AM en Bogotá (UTC-5)
-    - cron: '0 12 * * *'
-  workflow_dispatch: # Permite ejecutarlo manualmente con un botón cuando quieras probar
+    # Hora UTC = Hora Colombia + 5 horas (3 cortes diarios = 93 consultas/mes de 250 gratis)
+    - cron: '20 11 * * *'  # 06:20 AM Colombia (Reservas liberadas en la madrugada)
+    - cron: '20 18 * * *'  # 01:20 PM Colombia (Post-corte ATPCO mediodía)
+    - cron: '35 1 * * *'   # 08:35 PM Colombia (01:35 UTC día siguiente - Corte nocturno)
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -35,6 +37,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main
           git add historial_precios.csv
-          git diff --staged --quiet || git commit -m "chore(data): actualizar traza precios BOG-BUE"
+          git diff --staged --quiet || git commit -m "chore(data): actualizar traza 19-28 mar 2027"
           git push
